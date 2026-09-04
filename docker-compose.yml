@@ -1,0 +1,72 @@
+# mattermost.05ten.se
+#
+# Containerised replacement for the native systemd install that previously
+# served this site from /opt/mattermost.
+#
+# Two things here are deliberate and easy to get wrong:
+#
+#  * The app runs as uid 999:995 — the native `mattermost` user — so it can use
+#    the existing /opt/mattermost/data file store in place. That avoids copying
+#    14 GB and keeps the native install intact as a rollback. Do not chown that
+#    directory to the image's default uid 2000; it would break both.
+#
+#  * postgres:18 takes its volume at /var/lib/postgresql, not the
+#    /var/lib/postgresql/data used by 17 and earlier. The sibling
+#    mattermost-rudbeckia stack runs 17 and correctly uses the older path.
+services:
+  postgres:
+    image: postgres:18
+    container_name: mm-05ten-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mmuser
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: mattermost
+      PGUSER: mmuser
+      # the native database has page checksums on; initdb does not by default
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:5434:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mattermost:
+    image: mattermost/mattermost-team-edition:11.0.2
+    container_name: mm-05ten-app
+    restart: unless-stopped
+    user: "999:995"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-8065}:8065"
+    environment:
+      # uid 999 has no home dir in the image, and the built-in healthcheck
+      # (mmctl system status --local) panics without one.
+      HOME: /tmp
+      MM_SERVICESETTINGS_SITEURL: ${SITE_URL:-https://mattermost.05ten.se}
+      MM_SQLSETTINGS_DRIVERNAME: postgres
+      MM_SQLSETTINGS_DATASOURCE: postgres://mmuser:${POSTGRES_PASSWORD}@postgres:5432/mattermost?sslmode=disable&connect_timeout=10
+    volumes:
+      # uid 999 is not in the image's passwd, and the built-in healthcheck
+      # (mmctl system status --local) panics on user.Current() without it
+      - ./passwd:/etc/passwd:ro
+      - ./group:/etc/group:ro
+      # the live file store, used in place rather than copied
+      - /opt/mattermost/data:/mattermost/data
+      - config:/mattermost/config
+      - logs:/mattermost/logs
+      - plugins:/mattermost/plugins
+      - client-plugins:/mattermost/client/plugins
+
+volumes:
+  pgdata:
+  config:
+  logs:
+  plugins:
+  client-plugins:
